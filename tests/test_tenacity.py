@@ -1946,6 +1946,69 @@ class TestContextManager(unittest.TestCase):
 
         self.assertRaises(RetryError, test)
 
+    def test_context_manager_retry_error_does_not_keep_stale_context(self) -> None:
+        class FirstError(Exception):
+            pass
+
+        class SecondError(Exception):
+            pass
+
+        first_exception: FirstError | None = None
+
+        def capture_first_exception(retry_state: RetryCallState) -> None:
+            nonlocal first_exception
+            outcome = retry_state.outcome
+            if outcome is not None:
+                exc = outcome.exception()
+                if isinstance(exc, FirstError):
+                    first_exception = exc
+
+        first_attempts = 0
+        for attempt in Retrying(
+            stop=tenacity.stop_after_attempt(2),
+            after=capture_first_exception,
+        ):
+            with attempt:
+                first_attempts += 1
+                if first_attempts == 1:
+                    raise FirstError("first")
+
+        assert first_exception is not None
+        try:
+            raise first_exception
+        except FirstError as first_error:
+            with self.assertRaises(RetryError) as retry_error:
+                for attempt in Retrying(stop=tenacity.stop_after_attempt(2)):
+                    with attempt:
+                        raise SecondError("second") from None
+
+            self.assertIsNot(retry_error.exception.__context__, first_error)
+            self.assertIsNone(retry_error.exception.__context__)
+            self.assertIsInstance(retry_error.exception.__cause__, SecondError)
+
+    def test_context_manager_retry_error_clears_context_with_custom_setattr(
+        self,
+    ) -> None:
+        class CustomRetryError(RetryError):
+            def __setattr__(self, name: str, value: object) -> None:
+                if name == "__context__":
+                    raise AttributeError("context cannot be assigned directly")
+                super().__setattr__(name, value)
+
+        try:
+            raise RuntimeError("first")
+        except RuntimeError:
+            with self.assertRaises(CustomRetryError) as retry_error:
+                for attempt in Retrying(
+                    stop=tenacity.stop_after_attempt(1),
+                    retry_error_cls=CustomRetryError,
+                ):
+                    with attempt:
+                        raise ValueError("second") from None
+
+        self.assertIsNone(retry_error.exception.__context__)
+        self.assertIsInstance(retry_error.exception.__cause__, ValueError)
+
     def test_context_manager_reraise(self) -> None:
         from tenacity import Retrying
 
