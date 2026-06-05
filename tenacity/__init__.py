@@ -455,7 +455,10 @@ class BaseRetrying(ABC):
                 retry_exc = self.retry_error_cls(fut)
                 if self.reraise:
                     retry_exc.reraise()
-                raise retry_exc from fut.exception()
+                try:
+                    raise retry_exc from fut.exception()
+                finally:
+                    BaseException.__setattr__(retry_exc, "__context__", None)
 
             self._add_action_func(exc_check)
             return
